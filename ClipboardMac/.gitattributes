@@ -1,0 +1,2 @@
+# macOS 脚本与源码一律 LF：CRLF 会让 build.sh 的 shebang 报 bad interpreter
+* text eol=lf

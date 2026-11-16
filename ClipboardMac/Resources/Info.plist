@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>ClipboardMac</string>
+    <key>CFBundleIdentifier</key>
+    <string>cn.cliphelper.mac</string>
+    <key>CFBundleName</key>
+    <string>ClipboardHelper</string>
+    <key>CFBundleDisplayName</key>
+    <string>剪贴板助手</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!--
+      自建中继默认走明文 HTTP（8.163.124.237:47820）。
+      macOS 的 App Transport Security 默认拦截任意 HTTP 请求，
+      不加这一项 URLSession 会直接报 "resource could not be loaded"。
+      内容本身已在客户端做 AES-256-CBC + HMAC-SHA256 端到端加密，
+      服务端只存密文；如需更强保护可在服务端开 HTTPS 并关掉这里。
+    -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+</dict>
+</plist>
