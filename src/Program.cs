@@ -184,9 +184,9 @@ namespace ClipHelper
 
             Perf.Add("startup.ready", startup.Elapsed.TotalMilliseconds);
 
-            // 启动完成后趁空闲把浮层「预演」一次：Windows 第一次 Show 窗口的固定开销（本机约 1 秒）
-            // 挪到这里付掉，用户第一次按 Alt+V 就不用等
-            Dispatcher.CurrentDispatcher.BeginInvoke(new Action(PrewarmOverlay), DispatcherPriority.ApplicationIdle);
+            // 启动后把浮层完整预演一次：窗口创建、字体、缩略图、首帧渲染都在屏幕外提前付掉。
+            // 用 Background 而不是 ApplicationIdle，避免被持续的消息循环饿死导致预热不执行。
+            Dispatcher.CurrentDispatcher.BeginInvoke(new Action(PrewarmOverlay), DispatcherPriority.Background);
         }
 
         void PrewarmOverlay()
@@ -199,12 +199,17 @@ namespace ClipHelper
                 _overlay.WindowStartupLocation = WindowStartupLocation.Manual;
                 _overlay.Left = -20000;
                 _overlay.Top = -20000;
+                // 关键：预演必须带第一屏真实内容，否则第一次 Alt+V 仍要现场建 40 行并解码缩略图
+                _overlay.WarmupContent();
                 _overlay.Show();
                 _overlay.UpdateLayout();
                 _overlay.Hide();
-                _overlay.ShowActivated = true;
             }
-            catch { }
+            catch (Exception ex) { LogErr(ex); }
+            finally
+            {
+                try { _overlay.ShowActivated = true; } catch { }
+            }
             Perf.Add("overlay.prewarm", sw.Elapsed.TotalMilliseconds);
         }
 
@@ -318,6 +323,8 @@ namespace ClipHelper
                 _settings = null;
             }
             ShowSettings();
+            // 主题切换会 new 出新浮层，原预热成果随之作废，需要再演一次
+            Dispatcher.CurrentDispatcher.BeginInvoke(new Action(PrewarmOverlay), DispatcherPriority.Background);
         }
 
         public static bool IsLightTheme()

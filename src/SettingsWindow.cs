@@ -406,7 +406,7 @@ namespace ClipHelper
                     })));
 
             // 保留天数
-            rows.Children.Add(ItemRow("保留天数", "超过天数的记录会被自动清理",
+            rows.Children.Add(ItemRow("保留天数", "超过天数的记录会被自动清理；置顶和收藏不会被清理",
                 new SelectBox(_cfg.MaxDays > 0 ? _cfg.MaxDays + " 天" : "不限",
                     new string[] { "30 天", "90 天", "180 天", "365 天", "不限" },
                     delegate(string v)

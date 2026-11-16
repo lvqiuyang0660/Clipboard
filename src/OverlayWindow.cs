@@ -61,6 +61,7 @@ namespace ClipHelper
         ClipItem _pendingClick;
         ClipItem _delItem;
         int _delIndex;
+        bool _dataDirty;   // Store 变化后置位；未变且仍是默认筛选时复用已建好的列表
 
         // 分页渲染（虚拟化-lite）：先只为第一屏建视觉元素，滚动接近底部再追加
         const int PageSize = 40;
@@ -135,6 +136,20 @@ namespace ClipHelper
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 Native.RoundCorners(hwnd);
             };
+
+            _store.Changed += OnStoreChanged;
+            Closed += delegate { _store.Changed -= OnStoreChanged; };
+        }
+
+        void OnStoreChanged()
+        {
+            _dataDirty = true;
+        }
+
+        /// <summary>启动预热用：在屏幕外把第一屏列表建好，让字体解码与缩略图缓存提前发生。</summary>
+        public void WarmupContent()
+        {
+            Rebuild();
         }
 
         // ------------------------------------------------------------------ 界面骨架
@@ -239,16 +254,7 @@ namespace ClipHelper
             _syncDot.Visibility = Visibility.Collapsed;
             actions.Children.Add(_syncDot);
 
-            ClickBox pauseBtn = Ui.IconBtn(PauseIcon(Theme.Txt2), "暂停 / 恢复记录", delegate
-            {
-                _cfg.Paused = !_cfg.Paused;
-                _cfg.Save();
-                RefreshBanner();
-                AppHost.Current.NotifyPauseChanged();
-            });
-            actions.Children.Add(pauseBtn);
-
-            ClickBox setBtn = Ui.IconBtn(Ui.Icon(GearPath, 16, Theme.Txt2, 1.3), "设置", delegate
+            ClickBox setBtn = Ui.IconBtn(Ui.Icon(SettingsPath, 16, Theme.Txt2, 1.3), "设置", delegate
             {
                 HideOverlay();
                 AppHost.Current.ShowSettings();
@@ -448,7 +454,8 @@ namespace ClipHelper
             return sp;
         }
 
-        const string GearPath = "M10.2,8 A2.2,2.2 0 1 1 5.8,8 A2.2,2.2 0 1 1 10.2,8 M8,1.6 L8,3.3 M8,12.7 L8,14.4 M1.6,8 L3.3,8 M12.7,8 L14.4,8 M3.5,3.5 L4.7,4.7 M11.3,11.3 L12.5,12.5 M12.5,3.5 L11.3,4.7 M4.7,11.3 L3.5,12.5";
+        // 滑块式设置图标：小尺寸下比齿轮更清晰，也不会被看成太阳
+        const string SettingsPath = "M2,4 L14,4 M2,8 L14,8 M2,12 L14,12 M5,2 L5,6 M11,6 L11,10 M7,10 L7,14";
 
         FrameworkElement PauseIcon(Brush b)
         {
@@ -993,28 +1000,51 @@ namespace ClipHelper
             _target = Native.GetForegroundWindow();
             if (_target == IntPtr.Zero || IsOwnWindow(_target)) _target = IntPtr.Zero;
 
+            // 数据没变、且上次就是默认筛选时，直接复用预热留下的列表视觉树
+            bool reuse = !_dataDirty
+                         && _filter == "all"
+                         && _timeMode == "all"
+                         && string.IsNullOrEmpty(_search.Text)
+                         && _rows.Count > 0
+                         && _list.Children.Count > 0;
+
             _search.Text = "";
             _filter = "all";
             _timeMode = "all";
             _customDate = DateTime.Today;
             _delItem = null;
             HideToast();
-            BuildChips();
-            BuildTimeBar();
-            RefreshBanner();
-            UpdateSyncDot();
-            Rebuild();
+
+            if (reuse)
+            {
+                RefreshBanner();
+                UpdateSyncDot();
+                Select(_sel >= 0 && _sel < _rows.Count ? _sel : 0, false);
+            }
+            else
+            {
+                BuildChips();
+                BuildTimeBar();
+                RefreshBanner();
+                UpdateSyncDot();
+                Rebuild();
+            }
+            _dataDirty = false;
             PositionNearCursor();
             double prep = sw.Elapsed.TotalMilliseconds;
+
             Show();
-            Activate();
             double shown = sw.Elapsed.TotalMilliseconds;
+            // 先把版面排好再激活窗口，避免 DWM 抢先画出一个空框
             UpdateLayout();
+            Activate();
             _search.Focus();
             Keyboard.Focus(_search);
+
             Perf.Add("overlay.show.prep", prep);
             Perf.Add("overlay.show.show", shown - prep);
             Perf.Add("overlay.show.layout", sw.Elapsed.TotalMilliseconds - shown);
+            Perf.Add("overlay.show.reuse", reuse ? 1 : 0);
             Perf.Add("overlay.show", sw.Elapsed.TotalMilliseconds);
             Dispatcher.BeginInvoke(new Action(delegate
             {
