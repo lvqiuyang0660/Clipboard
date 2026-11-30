@@ -11,6 +11,8 @@ using System.Text.RegularExpressions;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using System.Xml;
+using System.Xml.Linq;
 using System.Xml.Serialization;
 
 namespace ClipHelper
@@ -41,6 +43,11 @@ namespace ClipHelper
 
         [XmlIgnore]
         public bool IsImage { get { return Kind == "image"; } }
+
+        public ClipItem Clone()
+        {
+            return (ClipItem)MemberwiseClone();
+        }
     }
 
     public class HistoryData
@@ -206,6 +213,39 @@ namespace ClipHelper
 
     public static class TextUtil
     {
+        /// <summary>
+        /// 清洗成 XML 1.0 合法文本：剔除/替换控制字符，避免 XmlSerializer 写出 &#xB; 这类
+        /// 非法字符引用导致下次启动整本 history.dat 反序列化失败。
+        /// 换行类(\v \f)映射为 \n 保住排版，其余不可见控制字符直接丢弃；
+        /// 合法的 \t \n \r 保留。
+        /// </summary>
+        public static string SanitizeXmlText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            StringBuilder sb = null;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool legal = c == '\t' || c == '\n' || c == '\r'
+                          || (c >= ' ' && c <= '\uD7FF')
+                          || (c >= '\uE000' && c <= '\uFFFD');
+                if (legal && (c < '\uD800' || c > '\uDFFF'))
+                {
+                    if (sb != null) sb.Append(c);
+                    continue;
+                }
+                if (sb == null) { sb = new StringBuilder(s.Length); sb.Append(s, 0, i); }
+                if (c == '\v' || c == '\f') sb.Append('\n');
+                // 代理项对：高代理+低代理是合法 Unicode 字符，整体保留
+                else if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+                {
+                    sb.Append(c); sb.Append(s[i + 1]); i++;
+                }
+                // 其余非法控制字符丢弃
+            }
+            return sb == null ? s : sb.ToString();
+        }
+
         public static string Normalize(string text)
         {
             if (text == null) return "";
@@ -421,24 +461,36 @@ namespace ClipHelper
             string file = Path.Combine(Dir, "history.dat");
             if (File.Exists(file))
             {
+                byte[] raw = null;
                 try
                 {
                     using (Perf.Span("store.load.read"))
                     {
                         byte[] enc = File.ReadAllBytes(file);
-                        byte[] raw = ProtectedData.Unprotect(enc, null, DataProtectionScope.CurrentUser);
-                        using (MemoryStream ms = new MemoryStream(raw))
-                        {
-                            XmlSerializer ser = new XmlSerializer(typeof(HistoryData));
-                            HistoryData data = (HistoryData)ser.Deserialize(ms);
-                            if (data != null && data.Items != null) Items.AddRange(data.Items);
-                        }
+                        raw = ProtectedData.Unprotect(enc, null, DataProtectionScope.CurrentUser);
                     }
                 }
                 catch (Exception)
                 {
-                    try { File.Move(file, file + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss")); }
-                    catch { }
+                    // 连解密都失败：密钥/用户变了，整本确实读不了，隔离保留
+                    Quarantine(file);
+                }
+
+                if (raw != null)
+                {
+                    HistoryData data = DeserializeHistory(raw);        // 第一级：原样解析
+                    if (data == null) data = DeserializeHistory(StripIllegalRefs(raw));  // 第二级：清洗非法字符引用后重试
+                    if (data != null && data.Items != null)
+                    {
+                        Items.AddRange(data.Items);
+                    }
+                    else
+                    {
+                        // 第三级：逐条打捞，跳过坏记录，救回其余
+                        List<ClipItem> rescued = RescueItems(raw);
+                        if (rescued.Count > 0) Items.AddRange(rescued);
+                        Quarantine(file);   // 原件仍隔离，但条目已救回内存，下次存盘会重写干净账本
+                    }
                 }
             }
             foreach (ClipItem it in Items)
@@ -447,6 +499,85 @@ namespace ClipHelper
                 if (it.Modified == DateTime.MinValue) it.Modified = it.Created;
             }
             Items = Items.OrderByDescending(i => i.Created).ToList();
+        }
+
+        /// <summary>把整本账改名隔离，保留原件不删。</summary>
+        static void Quarantine(string file)
+        {
+            try { File.Move(file, file + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss")); }
+            catch { }
+        }
+
+        static HistoryData DeserializeHistory(byte[] raw)
+        {
+            try
+            {
+                if (raw == null || raw.Length == 0) return null;
+                using (MemoryStream ms = new MemoryStream(raw))
+                {
+                    XmlSerializer ser = new XmlSerializer(typeof(HistoryData));
+                    return (HistoryData)ser.Deserialize(ms);
+                }
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// 把 XML 里 &#xB; / &#11; 这类 XML 1.0 非法字符引用替换成合法文本。
+        /// 只处理数值引用；\t\n\r 保留，非法控制字符(\v\f等)映射为换行，其余丢弃。
+        /// </summary>
+        static byte[] StripIllegalRefs(byte[] raw)
+        {
+            try
+            {
+                string xml = Encoding.UTF8.GetString(raw);
+                // &#x??; 或 &#??;
+                xml = Regex.Replace(xml, @"&#(x[0-9a-fA-F]+|\d+);", delegate(Match m)
+                {
+                    string g = m.Groups[1].Value;
+                    int code;
+                    if (g.StartsWith("x", StringComparison.OrdinalIgnoreCase))
+                        int.TryParse(g.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code);
+                    else
+                        int.TryParse(g, out code);
+
+                    if (code == 9 || code == 10 || code == 13) return m.Value;  // 合法空白
+                    if (code == 11 || code == 12) return "\n";                  // \v \f → 换行
+                    if (code < 32 || (code >= 0xD800 && code <= 0xDFFF) || code == 0xFFFE || code == 0xFFFF)
+                        return "";                                               // 其余非法字符丢弃
+                    return m.Value;
+                });
+                return Encoding.UTF8.GetBytes(xml);
+            }
+            catch { return raw; }
+        }
+
+        /// <summary>
+        /// 最后兜底：逐个 ClipItem 打捞，跳过坏的那条，救回其余。
+        /// </summary>
+        static List<ClipItem> RescueItems(byte[] raw)
+        {
+            List<ClipItem> result = new List<ClipItem>();
+            try
+            {
+                byte[] cleaned = StripIllegalRefs(raw);
+                XDocument doc = XDocument.Parse(Encoding.UTF8.GetString(cleaned));
+                XmlSerializer ser = new XmlSerializer(typeof(ClipItem));
+                foreach (XElement el in doc.Descendants("ClipItem"))
+                {
+                    try
+                    {
+                        using (XmlReader reader = el.CreateReader())
+                        {
+                            ClipItem it = (ClipItem)ser.Deserialize(reader);
+                            if (it != null) result.Add(it);
+                        }
+                    }
+                    catch { /* 单条损坏，跳过 */ }
+                }
+            }
+            catch { }
+            return result;
         }
 
         public long LastPayloadBytes;
@@ -466,7 +597,26 @@ namespace ClipHelper
             {
                 System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
                 HistoryData data = new HistoryData();
-                data.Items = snapshot;
+                // 存盘前统一清洗所有落盘字符串字段：兜住同步/导入等绕过入口的路径，
+                // 杜绝 XmlSerializer 写出 &#xB; 等非法 XML 字符引用。
+                List<ClipItem> clean = new List<ClipItem>(snapshot.Count);
+                foreach (ClipItem src in snapshot)
+                {
+                    ClipItem it = src.Clone();
+                    it.Text = TextUtil.SanitizeXmlText(it.Text);
+                    it.App = TextUtil.SanitizeXmlText(it.App);
+                    it.AppColor = TextUtil.SanitizeXmlText(it.AppColor);
+                    it.Fmt = TextUtil.SanitizeXmlText(it.Fmt);
+                    it.SensitiveNote = TextUtil.SanitizeXmlText(it.SensitiveNote);
+                    it.SourceDevice = TextUtil.SanitizeXmlText(it.SourceDevice);
+                    it.RemoteId = TextUtil.SanitizeXmlText(it.RemoteId);
+                    it.Image = TextUtil.SanitizeXmlText(it.Image);
+                    it.Thumb = TextUtil.SanitizeXmlText(it.Thumb);
+                    it.Hash = TextUtil.SanitizeXmlText(it.Hash);
+                    it.Id = TextUtil.SanitizeXmlText(it.Id);
+                    clean.Add(it);
+                }
+                data.Items = clean;
                 byte[] raw;
                 using (MemoryStream ms = new MemoryStream())
                 {
@@ -539,6 +689,7 @@ namespace ClipHelper
 
         public ClipItem AddText(string text, string app)
         {
+            text = TextUtil.SanitizeXmlText(text);
             string norm = TextUtil.Normalize(text);
             if (string.IsNullOrEmpty(norm)) return null;
             string hash = "t:" + TextUtil.Sha256(Encoding.UTF8.GetBytes(norm));
