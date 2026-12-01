@@ -174,7 +174,12 @@ namespace ClipHelper
                 if (e.Category != Microsoft.Win32.UserPreferenceCategory.General
                     && e.Category != Microsoft.Win32.UserPreferenceCategory.Color) return;
                 if (Application.Current == null) return;
-                Application.Current.Dispatcher.BeginInvoke(new Action(delegate { ReloadTheme(); }));
+                Application.Current.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    // Windows 日常发出的 General 事件大多与明暗无关；只有真的变了才重建，避免设置窗口被无端唤起
+                    if (Cfg.Theme != "auto" || IsLightTheme() == Theme.IsLight) return;
+                    ReloadTheme();
+                }));
             };
 
             Store.Changed += delegate
@@ -317,12 +322,14 @@ namespace ClipHelper
             OverlayWindow old = _overlay;
             _overlay = new OverlayWindow(Store, Cfg);
             if (old != null) old.Close();
+            bool settingsWasVisible = _settings != null && _settings.IsVisible;
             if (_settings != null)
             {
                 _settings.Close();
                 _settings = null;
             }
-            ShowSettings();
+            // 只在设置窗口本来就开着时恢复它，避免主题事件把窗口凭空弹出来
+            if (settingsWasVisible) ShowSettings();
             // 主题切换会 new 出新浮层，原预热成果随之作废，需要再演一次
             Dispatcher.CurrentDispatcher.BeginInvoke(new Action(PrewarmOverlay), DispatcherPriority.Background);
         }
