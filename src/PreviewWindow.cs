@@ -15,6 +15,14 @@ namespace ClipHelper
         ClipItem _item;
         Action<ClipItem, bool> _act;
 
+        Image _img;
+        ScaleTransform _zoom = new ScaleTransform(1, 1);
+        double _zoomLevel = 1.0;
+        TextBlock _zoomLabel;
+        const double ZoomMin = 0.25;
+        const double ZoomMax = 8.0;
+        const double ZoomStep = 1.25;
+
         internal PreviewWindow(ClipItem it, Store store, AppSettings cfg, Action<ClipItem, bool> act)
         {
             _store = store;
@@ -40,7 +48,7 @@ namespace ClipHelper
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(54) });
 
-            // 头部（两列：标题占满可伸缩区，关闭按钮固定右侧，避免长标题压到按钮上）
+            // 头部（两列：标题占满可伸缩区，右侧依次是缩放控件与关闭按钮）
             Grid head = new Grid();
             head.Margin = new Thickness(16, 0, 10, 0);
             head.ColumnDefinitions.Add(new ColumnDefinition());
@@ -66,11 +74,36 @@ namespace ClipHelper
             Grid.SetColumn(left, 0);
             head.Children.Add(left);
 
+            StackPanel tools = new StackPanel();
+            tools.Orientation = Orientation.Horizontal;
+            tools.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(tools, 1);
+
+            ClickBox zoomOut = Ui.IconBtn(Ui.Icon("M3,8 L13,8", 13, Theme.Txt2, 1.5), "缩小", delegate { ZoomBy(1 / ZoomStep); });
+            zoomOut.VerticalAlignment = VerticalAlignment.Center;
+            tools.Children.Add(zoomOut);
+
+            _zoomLabel = Ui.Text("100%", 11, Theme.Txt2);
+            _zoomLabel.VerticalAlignment = VerticalAlignment.Center;
+            _zoomLabel.TextAlignment = TextAlignment.Center;
+            _zoomLabel.MinWidth = 42;
+            _zoomLabel.ToolTip = "点击恢复原始大小";
+            _zoomLabel.MouseLeftButtonDown += delegate { ResetZoom(); };
+            tools.Children.Add(_zoomLabel);
+
+            ClickBox zoomIn = Ui.IconBtn(Ui.Icon("M3,8 L13,8 M8,3 L8,13", 13, Theme.Txt2, 1.5), "放大", delegate { ZoomBy(ZoomStep); });
+            zoomIn.VerticalAlignment = VerticalAlignment.Center;
+            tools.Children.Add(zoomIn);
+
+            ClickBox fit = Ui.IconBtn(Ui.Icon("M3,6 L3,3 L6,3 M10,3 L13,3 L13,6 M13,10 L13,13 L10,13 M6,13 L3,13 L3,10", 13, Theme.Txt2, 1.5), "恢复原始大小", ResetZoom);
+            fit.VerticalAlignment = VerticalAlignment.Center;
+            tools.Children.Add(fit);
+
             ClickBox close = Ui.IconBtn(Ui.Icon("M4,4 L12,12 M12,4 L4,12", 13, Theme.Txt2, 1.5), "关闭", Close);
             close.VerticalAlignment = VerticalAlignment.Center;
             close.Margin = new Thickness(8, 0, 0, 0);
-            Grid.SetColumn(close, 1);
-            head.Children.Add(close);
+            tools.Children.Add(close);
+            head.Children.Add(tools);
             Grid.SetRow(head, 0);
             root.Children.Add(head);
 
@@ -85,6 +118,13 @@ namespace ClipHelper
             Border stage = new Border();
             stage.Background = Theme.IsLight ? Theme.Hex("#EEF1F5") : Theme.Hex("#0C0E12");
             stage.Margin = new Thickness(0);
+            stage.ClipToBounds = true;
+            stage.MouseWheel += delegate(object s, MouseWheelEventArgs e)
+            {
+                if (_img == null) return;
+                ZoomBy(e.Delta > 0 ? ZoomStep : 1 / ZoomStep);
+                e.Handled = true;
+            };
             BitmapImage bmp = Store.LoadBitmap(store.ImagePath(it));
             if (bmp != null)
             {
@@ -92,8 +132,11 @@ namespace ClipHelper
                 img.Source = bmp;
                 img.Stretch = Stretch.Uniform;
                 img.Margin = new Thickness(18);
+                img.RenderTransformOrigin = new Point(0.5, 0.5);
+                img.RenderTransform = _zoom;
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
                 stage.Child = img;
+                _img = img;
             }
             Grid.SetRow(stage, 1);
             root.Children.Add(stage);
@@ -157,6 +200,7 @@ namespace ClipHelper
 
             card.Child = root;
             Content = card;
+            Ui.EnableDrag(this, card, 44, _zoomLabel);
 
             PreviewKeyDown += delegate(object s, KeyEventArgs e)
             {
@@ -168,6 +212,27 @@ namespace ClipHelper
                 Native.RoundCorners(hwnd);
                 Activate();
             };
+        }
+
+        void ZoomBy(double factor)
+        {
+            double next = Math.Max(ZoomMin, Math.Min(ZoomMax, _zoomLevel * factor));
+            if (Math.Abs(next - _zoomLevel) < 0.0001) return;
+            _zoomLevel = next;
+            _zoom.ScaleX = _zoom.ScaleY = next;
+            UpdateZoomLabel();
+        }
+
+        void ResetZoom()
+        {
+            _zoomLevel = 1.0;
+            _zoom.ScaleX = _zoom.ScaleY = 1.0;
+            UpdateZoomLabel();
+        }
+
+        void UpdateZoomLabel()
+        {
+            if (_zoomLabel != null) _zoomLabel.Text = Math.Round(_zoomLevel * 100) + "%";
         }
 
         public static void Open(ClipItem it, Store store, AppSettings cfg, Action<ClipItem, bool> act)
