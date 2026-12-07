@@ -16,8 +16,13 @@ namespace ClipHelper
         Action<ClipItem, bool> _act;
 
         Image _img;
-        ScaleTransform _zoom = new ScaleTransform(1, 1);
+        ScaleTransform _scale = new ScaleTransform(1, 1);
+        TranslateTransform _pan = new TranslateTransform();
+        TransformGroup _zoomGroup;
         double _zoomLevel = 1.0;
+        bool _dragging;
+        Point _dragStart;
+        double _panStartX, _panStartY;
         TextBlock _zoomLabel;
         const double ZoomMin = 0.25;
         const double ZoomMax = 8.0;
@@ -28,6 +33,9 @@ namespace ClipHelper
             _store = store;
             _item = it;
             _act = act;
+            _zoomGroup = new TransformGroup();
+            _zoomGroup.Children.Add(_scale);
+            _zoomGroup.Children.Add(_pan);
 
             Ui.SetupWindow(this, true);
             // 高 DPI / 小屏幕下按工作区收缩，避免底部按钮行被屏幕边缘裁掉
@@ -122,8 +130,37 @@ namespace ClipHelper
             stage.MouseWheel += delegate(object s, MouseWheelEventArgs e)
             {
                 if (_img == null) return;
-                ZoomBy(e.Delta > 0 ? ZoomStep : 1 / ZoomStep);
+                ZoomBy(e.Delta > 0 ? ZoomStep : 1 / ZoomStep, e.GetPosition(this));
                 e.Handled = true;
+            };
+            stage.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (_img == null || _zoomLevel <= 1.0 || e.ButtonState != MouseButtonState.Pressed) return;
+                _dragging = true;
+                _dragStart = e.GetPosition(stage);
+                _panStartX = _pan.X;
+                _panStartY = _pan.Y;
+                stage.CaptureMouse();
+                stage.Cursor = Cursors.Hand;
+                e.Handled = true;
+            };
+            stage.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (!_dragging)
+                {
+                    stage.Cursor = _zoomLevel > 1.0 ? Cursors.Hand : Cursors.Arrow;
+                    return;
+                }
+                Point cur = e.GetPosition(stage);
+                _pan.X = _panStartX + (cur.X - _dragStart.X);
+                _pan.Y = _panStartY + (cur.Y - _dragStart.Y);
+            };
+            stage.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (!_dragging) return;
+                _dragging = false;
+                stage.ReleaseMouseCapture();
+                stage.Cursor = _zoomLevel > 1.0 ? Cursors.Hand : Cursors.Arrow;
             };
             BitmapImage bmp = Store.LoadBitmap(store.ImagePath(it));
             if (bmp != null)
@@ -133,7 +170,7 @@ namespace ClipHelper
                 img.Stretch = Stretch.Uniform;
                 img.Margin = new Thickness(18);
                 img.RenderTransformOrigin = new Point(0.5, 0.5);
-                img.RenderTransform = _zoom;
+                img.RenderTransform = _zoomGroup;
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
                 stage.Child = img;
                 _img = img;
@@ -214,19 +251,29 @@ namespace ClipHelper
             };
         }
 
-        void ZoomBy(double factor)
+        void ZoomBy(double factor, Point? mouse = null)
         {
             double next = Math.Max(ZoomMin, Math.Min(ZoomMax, _zoomLevel * factor));
             if (Math.Abs(next - _zoomLevel) < 0.0001) return;
+            if (mouse.HasValue && _img != null)
+            {
+                // 缩放时补偿平移：让鼠标相对图片中心的偏移按比例收缩，鼠标下的像素原地不动
+                Point center = _img.TransformToVisual(this).Transform(new Point(_img.ActualWidth / 2, _img.ActualHeight / 2));
+                double ratio = 1.0 - next / _zoomLevel;
+                _pan.X += (mouse.Value.X - center.X) * ratio;
+                _pan.Y += (mouse.Value.Y - center.Y) * ratio;
+            }
             _zoomLevel = next;
-            _zoom.ScaleX = _zoom.ScaleY = next;
+            _scale.ScaleX = _scale.ScaleY = next;
             UpdateZoomLabel();
         }
 
         void ResetZoom()
         {
             _zoomLevel = 1.0;
-            _zoom.ScaleX = _zoom.ScaleY = 1.0;
+            _scale.ScaleX = _scale.ScaleY = 1.0;
+            _pan.X = _pan.Y = 0;
+            _dragging = false;
             UpdateZoomLabel();
         }
 
